@@ -89,7 +89,10 @@ def visualize_slice_panel(gt_volume, pred_volume, mask, slice_indices=None, ncol
     if slice_indices is None:
         slice_indices = np.where(mask)[0][:ncols]
 
-    fig, axes = plt.subplots(nrows, len(slice_indices), figsize=(4 * len(slice_indices), 3.8 * nrows))
+    if len(slice_indices) == 0:
+        return
+
+    fig, axes = plt.subplots(nrows, len(slice_indices), figsize=(4 * len(slice_indices), 3.8 * nrows), squeeze=False)
     plt.subplots_adjust(hspace=0.6, wspace=0.1)
 
     row_labels = ["GT", "Prediction", "NCC17", "SSIM11", "Abs Error"]

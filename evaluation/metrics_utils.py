@@ -17,8 +17,8 @@ def compute_local_ncc(a, b, window_size):
     b2_mean = uniform_filter(b * b, window_size)
     ab_mean = uniform_filter(a * b, window_size)
 
-    a_var = a2_mean - a_mean * a_mean
-    b_var = b2_mean - b_mean * b_mean
+    a_var = np.maximum(a2_mean - a_mean * a_mean, 0.0)
+    b_var = np.maximum(b2_mean - b_mean * b_mean, 0.0)
     ab_cov = ab_mean - a_mean * b_mean
 
     denominator = np.sqrt(a_var * b_var) + eps
@@ -40,8 +40,8 @@ def compute_local_3d_ncc(vol1, vol2, window_size=(7, 7, 3)):
     vol2_sq = uniform_filter(vol2 ** 2, window_size)
     vol1_vol2 = uniform_filter(vol1 * vol2, window_size)
 
-    var1 = vol1_sq - mean1 ** 2
-    var2 = vol2_sq - mean2 ** 2
+    var1 = np.maximum(vol1_sq - mean1 ** 2, 0.0)
+    var2 = np.maximum(vol2_sq - mean2 ** 2, 0.0)
     cov12 = vol1_vol2 - mean1 * mean2
 
     denom = np.sqrt(var1 * var2) + eps

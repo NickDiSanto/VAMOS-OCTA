@@ -1,10 +1,10 @@
-torch>=1.12
+torch>=1.13
 torchvision
 numpy
 matplotlib
 scipy
 tifffile
-lpips
+lpips==0.1.4
 scikit-image
 scikit-learn
 opencv-python

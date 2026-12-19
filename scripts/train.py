@@ -1,3 +1,5 @@
+import math
+
 import torch
 from torch.optim import AdamW, lr_scheduler
 from tqdm.auto import tqdm
@@ -36,6 +38,9 @@ def train(model, train_loader, val_loader, criterion, best_model_path, device, a
             log(f"Early stopping triggered at epoch {epoch}")
             break
 
+    if best_epoch == 0:
+        raise RuntimeError("Training did not produce a valid checkpoint")
+
     log(f"Training complete. Best validation loss: {best_val_loss:.6f} at epoch {best_epoch}")
     log(f"Best model saved to: {best_model_path}")
 
@@ -67,16 +72,19 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch, total_ep
 
         output = model(X)
 
-        if torch.isnan(output).any() or torch.isinf(output).any():
-            log(f"[ERROR] Model output contains NaNs or Infs at batch {batch_idx}")
+        if not torch.isfinite(output).all():
+            raise FloatingPointError(f"Nonfinite training output at epoch {epoch}, batch {batch_idx}")
 
         loss, terms = criterion(output, y)
+        loss_value = loss.item()
+        if not math.isfinite(loss_value):
+            raise FloatingPointError(f"Nonfinite training loss at epoch {epoch}, batch {batch_idx}")
 
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
 
-        running_loss += loss.item() * X.size(0)
+        running_loss += loss_value * X.size(0)
 
         for term_name in log_terms:
             log_terms[term_name] += terms.get(term_name, 0.0) * X.size(0)
@@ -109,12 +117,15 @@ def validate_epoch(model, dataloader, criterion, device, epoch, total_epochs):
 
             output = model(X)
 
-            if torch.isnan(output).any() or torch.isinf(output).any():
-                log(f"[ERROR] Model output contains NaNs or Infs at batch {batch_idx}")
+            if not torch.isfinite(output).all():
+                raise FloatingPointError(f"Nonfinite validation output at epoch {epoch}, batch {batch_idx}")
 
             loss, _ = criterion(output, y)
+            loss_value = loss.item()
+            if not math.isfinite(loss_value):
+                raise FloatingPointError(f"Nonfinite validation loss at epoch {epoch}, batch {batch_idx}")
 
-            running_loss += loss.item() * X.size(0)
+            running_loss += loss_value * X.size(0)
             seen += X.size(0)
             progress.set_postfix(loss=f"{running_loss / seen:.4f}")
 

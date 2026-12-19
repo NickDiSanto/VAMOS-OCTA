@@ -1,6 +1,7 @@
 import io
 import warnings
 from contextlib import redirect_stdout
+from pathlib import Path
 
 import lpips
 import numpy as np
@@ -35,7 +36,12 @@ def _build_lpips_model():
             category=FutureWarning,
         )
         with redirect_stdout(io.StringIO()):
-            model = lpips.LPIPS(net="alex")
+            # Load the original LPIPS calibration weights explicitly. The bundled file
+            # uses a legacy format that newer PyTorch versions reject in weights-only mode.
+            model = lpips.LPIPS(net="alex", version="0.1", pretrained=False)
+            weights_path = Path(lpips.__file__).parent / "weights" / "v0.1" / "alex.pth"
+            # Only the trusted, package-bundled LPIPS weights use legacy deserialization.
+            model.load_state_dict(torch.load(weights_path, map_location="cpu", weights_only=False), strict=False)
 
     return model.cuda() if torch.cuda.is_available() else model
 

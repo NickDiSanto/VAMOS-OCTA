@@ -1,6 +1,8 @@
 import argparse
+import csv
 import os
 import random
+import re
 
 import numpy as np
 import tifffile as tiff
@@ -70,7 +72,32 @@ def parse_args():
     parser.add_argument("--debug", action="store_true", help="Enable verbose debugging logs")
     parser.add_argument("--num_runs", type=int, default=1, help="Number of times to repeat training/evaluation; outputs are kept separate when > 1")
     parser.add_argument("--output_dir", type=str, default="output/inpainted", help="Directory to save inpainted outputs")
-    return parser.parse_args()
+    parser.add_argument("--experiment", type=str, help="Name for separate checkpoint and output directories")
+    parser.add_argument("--overwrite", action="store_true", help="Allow replacing existing checkpoints and evaluation outputs")
+    args = parser.parse_args()
+
+    for name in ("epochs", "batch_size", "stride", "num_runs", "stack_size"):
+        if getattr(args, name) <= 0:
+            parser.error(f"--{name} must be positive")
+    if args.stack_size % 2 == 0:
+        parser.error("--stack_size must be odd")
+    if not 0 <= args.seed < 2**32:
+        parser.error("--seed must be between 0 and 2**32 - 1")
+    if not args.kfold and args.fold_idx < 0:
+        parser.error("--fold_idx must be nonnegative")
+    if args.patience < 0:
+        parser.error("--patience must be nonnegative")
+    if not np.isfinite(args.lr) or args.lr < 0:
+        parser.error("--lr must be finite and nonnegative")
+    if not 0 <= args.dropout <= 1:
+        parser.error("--dropout must be between 0 and 1")
+    if len(args.features) != 4 or any(channels <= 0 for channels in args.features):
+        parser.error("--features requires four positive channel counts")
+    if any(deep < 2 or skip != deep - deep // 2 for skip, deep in zip(args.features, args.features[1:])):
+        parser.error("--features must match the U-Net decoder channels (e.g., 64 128 256 512)")
+    if args.experiment is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.experiment):
+        parser.error("--experiment must contain only letters, numbers, hyphens, or underscores")
+    return args
 
 
 def _log_pipeline_arguments(args):
@@ -91,11 +118,13 @@ def _build_data_loaders(train_vols, val_vols, args, fold_idx):
         stack_size=args.stack_size,
         static_corruptions=args.static_corruptions,
         stride=args.stride,
+        seed=args.seed,
     )
     val_dataset = OCTAInpaintingDataset(
         val_vols,
         stack_size=args.stack_size,
         static_corruptions=True,
+        seed=args.seed,
     )
     # DataLoader shuffling from an explicit generator so batch order stays reproducible.
     generator = torch.Generator()
@@ -162,11 +191,18 @@ def main(args, device):
     if len(volume_triplets) < 3:
         raise ValueError("At least 3 volume triplets are required to build train/validation/test splits.")
 
-    folds = get_kfold_splits(volume_triplets, k=len(volume_triplets))
+    folds = get_kfold_splits(volume_triplets, k=len(volume_triplets), seed=args.seed)
     if args.kfold:
         fold_range = range(len(folds))
     else:
+        if not 0 <= args.fold_idx < len(folds):
+            raise ValueError(f"--fold_idx must be between 0 and {len(folds) - 1}")
         fold_range = [args.fold_idx]
+
+    experiment = getattr(args, "experiment", None) or ""
+    overwrite = getattr(args, "overwrite", False)
+    checkpoint_dir = os.path.join("output", experiment)
+    output_dir = os.path.join(args.output_dir, experiment)
 
     for run_idx in range(args.num_runs):
         log(f"\n===== Run {run_idx + 1} of {args.num_runs} =====")
@@ -180,24 +216,40 @@ def main(args, device):
 
             log(f"Using {len(train_vols)} volumes for training, {len(val_vols)} for validation, {len(test_vols)} for testing")
 
+            run_suffix = f"_run{run_idx + 1}" if args.num_runs > 1 else ""
+            best_model_path = os.path.join(checkpoint_dir, f"best_model{run_suffix}_fold{fold_idx + 1}.pth")
+            metrics_path = os.path.join(output_dir, f"metrics{run_suffix}_fold{fold_idx + 1}.csv")
+
+            paths_to_write = [metrics_path]
+            paths_to_write.extend(_build_output_path(path, output_dir, run_suffix) for path, _, _ in test_vols)
+            if args.skip_train:
+                if not os.path.isfile(best_model_path):
+                    raise FileNotFoundError(f"Checkpoint not found: {best_model_path}")
+            else:
+                paths_to_write.append(best_model_path)
+
+            if not overwrite:
+                for path in paths_to_write:
+                    if os.path.exists(path):
+                        raise FileExistsError(f"Output already exists: {path}. Use a different --experiment or --output_dir, or pass --overwrite.")
+
             train_loader, val_loader = _build_data_loaders(train_vols, val_vols, args, fold_idx)
             model, criterion = _build_model_and_loss(args, device)
 
-            run_suffix = f"_run{run_idx + 1}" if args.num_runs > 1 else ""
-            best_model_path = f"output/best_model{run_suffix}_fold{fold_idx + 1}.pth"
-
             if not args.skip_train:
+                os.makedirs(checkpoint_dir, exist_ok=True)
                 train(model, train_loader, val_loader, criterion, best_model_path, device, args)
 
             state_dict = torch.load(best_model_path, map_location=device, weights_only=True)
             model.load_state_dict(state_dict)
 
+            metric_rows = []
             for test_idx, (test_corrupted_path, test_gt_path, test_mask_path) in enumerate(test_vols):
                 log(f"\nEvaluating test volume {test_idx + 1}/{len(test_vols)}: {os.path.basename(test_corrupted_path)}")
 
                 gt_volume = tiff.imread(test_gt_path)
                 corrupted_volume = tiff.imread(test_corrupted_path)
-                mask = normalize_slice_mask(tiff.imread(test_mask_path))
+                mask = normalize_slice_mask(tiff.imread(test_mask_path), expected_depth=gt_volume.shape[0])
 
                 log("Running single-pass inpainting...")
                 inpainted = inpaint_volume_with_model(
@@ -205,8 +257,8 @@ def main(args, device):
                 )
                 inpainted = inpainted[0] if isinstance(inpainted, tuple) else inpainted
 
-                os.makedirs(args.output_dir, exist_ok=True)
-                output_path = _build_output_path(test_corrupted_path, args.output_dir, run_suffix)
+                os.makedirs(output_dir, exist_ok=True)
+                output_path = _build_output_path(test_corrupted_path, output_dir, run_suffix)
                 tiff.imwrite(output_path, inpainted.astype(np.uint16))
                 log(f"Saved inpainted volume to: {output_path}")
                 # Metrics are reported in normalized float space, while saved outputs stay uint16 on disk
@@ -215,8 +267,16 @@ def main(args, device):
                 inpainted = inpainted.astype(np.float32) / gt_max
 
                 log("Evaluating single-pass inpainting:")
-                evaluate_bscans(gt_volume, inpainted, mask)
-                evaluate_projection(gt_volume, inpainted)
+                metrics = {
+                    **evaluate_bscans(gt_volume, inpainted, mask),
+                    **evaluate_projection(gt_volume, inpainted),
+                }
+                metric_rows.append({
+                    "run": run_idx + 1,
+                    "fold": fold_idx + 1,
+                    "volume": os.path.basename(test_corrupted_path),
+                    **{name: float(value) for name, value in metrics.items()},
+                })
 
                 if args.debug:
                     masked_indices = np.where(mask)[0]
@@ -227,6 +287,12 @@ def main(args, device):
                         visualize_ncc_slice_stacked(gt_volume, inpainted, slice_idx=slice_idx, window_sizes=[11, 17, 23])
                         visualize_ssim_slice_stacked(gt_volume, inpainted, slice_idx=slice_idx, window_sizes=[7, 11, 17])
                         visualize_slice_panel(gt_volume, inpainted, mask, slice_indices=masked_indices[:3], ncols=3)
+
+            with open(metrics_path, "w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=metric_rows[0].keys())
+                writer.writeheader()
+                writer.writerows(metric_rows)
+            log(f"Saved evaluation metrics to: {metrics_path}")
 
 
 if __name__ == "__main__":

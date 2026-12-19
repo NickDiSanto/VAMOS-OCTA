@@ -40,10 +40,7 @@ def inpaint_volume_with_model(model, gt_volume, corrupted_volume, device="cuda",
         for idx in np.where(inpaint_mask == 1)[0]:
             stack = padded[idx: idx + stack_size]
 
-            stack_tensor = torch.from_numpy(stack).unsqueeze(0).float().to(device) / intensity_scale
-
-            _valid_mask = (stack_tensor.squeeze(0).sum(dim=(1, 2)) > 1e-3).float()
-            _valid_mask = _valid_mask.unsqueeze(0).to(device)
+            stack_tensor = torch.from_numpy(stack.astype(np.float32)).unsqueeze(0).to(device) / intensity_scale
 
             output = model(stack_tensor)
 

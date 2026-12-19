@@ -27,15 +27,22 @@ def load_volume_triplets(data_dir):
     return sorted(triplets)
 
 
-def normalize_slice_mask(mask):
-    """Convert a stored mask to the 1D slice-wise binary format used throughout the repo."""
+def normalize_slice_mask(mask, expected_depth=None):
+    """Convert a 0/1 or 0/255 slice-wise mask to a 1D array of binary labels."""
     if mask.ndim == 3:
-        if np.all((mask == 0) | (mask == 1)):
-            return mask[:, 0, 0]
-        raise ValueError("Unexpected mask format: expected binary 0/1 per slice")
+        if 0 in mask.shape:
+            raise ValueError("Mask must have nonempty dimensions")
+        labels = mask[:, 0, 0]
+        if not np.all(mask == labels[:, None, None]):
+            raise ValueError("Each slice of a 3D mask must have a constant label")
+        mask = labels
     if mask.ndim != 1:
-        raise ValueError("Unsupported mask dimensionality")
-    return mask
+        raise ValueError("Expected a 1D or 3D slice-wise mask")
+    if mask.size == 0 or (expected_depth is not None and len(mask) != expected_depth):
+        raise ValueError("Mask length must match the number of volume slices")
+    if not (np.all((mask == 0) | (mask == 1)) or np.all((mask == 0) | (mask == 255))):
+        raise ValueError("Expected binary mask labels encoded as 0/1 or 0/255")
+    return (mask != 0).astype(np.uint8)
 
 
 def get_kfold_splits(triplets, k=5, seed=42):
@@ -108,8 +115,7 @@ class OCTAInpaintingDataset(Dataset):
             log(f"[INIT] Loaded volume: {os.path.basename(clean_path)}")
 
             assert corrupted.shape == clean.shape, "Corrupted and clean volumes must match shape"
-            assert corrupted.shape[0] == mask.shape[0], "Number of slices in volume and mask must match"
-            mask = normalize_slice_mask(mask)
+            mask = normalize_slice_mask(mask, expected_depth=clean.shape[0])
 
             # Pad the corrupted volume on the slice dimension for context at edges
             padded = np.pad(corrupted, ((self.pad, self.pad), (0, 0), (0, 0)), mode="edge")

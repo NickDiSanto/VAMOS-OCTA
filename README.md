@@ -2,7 +2,7 @@
 
 🏆 SPIE Medical Imaging 2026 — Image Processing Best Student Paper Award  
 🎤 Selected for Oral Deep-Dive Presentation  
-📄 Paper: [arXiv:2602.00995](https://arxiv.org/pdf/2602.00995)
+📄 Paper: [SPIE proceedings](https://doi.org/10.1117/12.3086605) | [arXiv:2602.00995](https://arxiv.org/pdf/2602.00995)
 
 Handheld OCT Angiography (OCTA) enables retinal imaging in uncooperative patients but is highly susceptible to motion artifacts, including fully corrupted B-scans. **VAMOS-OCTA** is a deep learning framework for inpainting motion-corrupted B-scans in 3D OCTA volumes while preserving vessel structure in both cross-sectional and projection views.
 
@@ -33,7 +33,7 @@ pip install -r requirements.txt
 
 ## Data Layout
 
-Input volumes are expected as 3D `.tif` stacks of shape `(D, H, W)` and dtype `uint16`.
+Input volumes are expected as 3D `.tif` stacks of shape `(D, H, W)` (B-scan index, axial, lateral) and dtype `uint16`.
 
 Each case should provide three files sharing a common stem:
 
@@ -48,10 +48,10 @@ data/
 └── ...
 ```
 
-Mask files are interpreted slice-wise. The current code accepts either:
+Mask files are interpreted slice-wise, using binary labels (0/1 or 0/255), where zero identifies an intact slice and the nonzero label identifies a corrupted slice. The code accepts either:
 
 - a 1D binary mask of length `D`
-- a binary 3D mask where each slice is constant and the slice label is read from `mask[:, 0, 0]`
+- a binary 3D mask of depth `D` where each slice is constant
 
 ## Usage
 
@@ -70,8 +70,10 @@ python main.py --data_dir data/train --fold_idx 1
 Evaluate previously saved checkpoints without retraining:
 
 ```bash
-python main.py --data_dir data/train --skip_train
+python main.py --data_dir data/train --skip_train --kfold --output_dir output/reevaluated
 ```
+
+Use `--experiment NAME` to keep different experiments in separate directories (`output/NAME/` for checkpoints and `output/inpainted/NAME/` for default evaluation outputs). Use the same experiment name when reloading its checkpoints. Existing files are protected unless `--overwrite` is explicitly supplied.
 
 For the full CLI, run:
 
@@ -89,7 +91,7 @@ The public pipeline entry point is `main.py`, which performs the following steps
 4. Load the best checkpoint for each run/fold
 5. Inpaint held-out test volumes slice-by-slice
 6. Save inpainted outputs to `output/inpainted/`
-7. Report B-scan and projection metrics
+7. Report B-scan and projection metrics, with a CSV file per fold in the evaluation output directory
 
 Additional model files in `models/` are retained as related research variants, but the public training and evaluation entry point currently instantiates `UNet2p5D`.
 
@@ -122,7 +124,7 @@ Additional model files in `models/` are retained as related research variants, b
 - cuDNN is configured for deterministic execution (`deterministic=True`, `benchmark=False`)
 - Training, validation, and metric computations operate on float32 volumes normalized to `[0, 1]`
 - Saved inpainted volumes are written back to disk as `uint16`
-- K-fold splitting is deterministic for a fixed seed and dataset contents
+- K-fold splitting, dynamic corruption sampling, and DataLoader shuffling use the supplied `--seed` (default 42)
 
 These notes describe the released code path here; the repository behavior is the source of truth for all experiments.
 
@@ -134,8 +136,13 @@ If you use this work, please cite:
 @inproceedings{disanto2026vamos,
   title={VAMOS-OCTA: Vessel-Aware Multi-Axis Orthogonal Supervision for Inpainting Motion-Corrupted OCT Angiography Volumes},
   author={DiSanto, Nick and Khodapanah Aghdam, Ehsan and Liu, Han and Watson, Jacob and Tao, Yuankai K. and Li, Hao and Oguz, Ipek},
-  booktitle={SPIE Medical Imaging},
-  year={2026}
+  booktitle={Medical Imaging 2026: Image Processing},
+  series={Proceedings of SPIE},
+  volume={13925},
+  pages={139250T},
+  publisher={SPIE},
+  year={2026},
+  doi={10.1117/12.3086605}
 }
 ```
 
